@@ -1,0 +1,11 @@
+id,nombre,categoria,precio,disponible,descripcion
+1,Laptop HP Pavilion,Electrónicos,850.00,true,Laptop de 15 pulgadas con 8GB RAM
+2,Mouse Inalámbrico,Accesorios,25.50,true,Mouse óptico inalámbrico con batería recargable
+3,Teclado Mecánico,Accesorios,120.75,false,Teclado mecánico RGB para gaming
+4,Monitor 24 pulgadas,Electrónicos,299.99,true,Monitor Full HD LED de 24 pulgadas
+5,Webcam HD,Accesorios,65.00,true,Cámara web 1080p con micrófono integrado
+6,Auriculares Bluetooth,Audio,89.99,true,Auriculares inalámbricos con cancelación de ruido
+7,Tablet Android,Electrónicos,199.50,false,Tablet de 10 pulgadas con 64GB almacenamiento
+8,Altavoces USB,Audio,45.25,true,Altavoces estéreo USB para escritorio
+9,Disco Duro Externo,Almacenamiento,85.00,true,Disco duro externo de 1TB USB 3.0
+10,Cable HDMI,Cables,15.99,true,Cable HDMI 4K de 2 metros

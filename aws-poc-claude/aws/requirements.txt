@@ -1,0 +1,7 @@
+# Dependencias para las funciones Lambda
+# En este caso, solo usamos librerías estándar de Python
+# que ya están disponibles en el runtime de Lambda
+
+# Si necesitas librerías adicionales, agrégalas aquí:
+# boto3==1.26.137
+# requests==2.31.0

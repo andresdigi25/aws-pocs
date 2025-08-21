@@ -1,0 +1,11 @@
+{
+  "httpMethod": "POST",
+  "path": "/mapping",
+  "headers": {
+    "Content-Type": "application/json"
+  },
+  "queryStringParameters": null,
+  "pathParameters": null,
+  "body": "{\"filters\":{\"IC Channel\":\"Retail Pharmacy\"},\"page\":1,\"page_size\":5}",
+  "isBase64Encoded": false
+} 

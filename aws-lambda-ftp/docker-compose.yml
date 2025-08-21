@@ -1,0 +1,49 @@
+version: '3.8'
+
+services:
+  localstack:
+    image: localstack/localstack:latest
+    container_name: aws-lambda-ftp-localstack
+    ports:
+      - "4566:4566"  # LocalStack main port
+      - "4510-4559:4510-4559"  # External service port range
+    environment:
+      - SERVICES=lambda,s3,dynamodb,apigateway,secretsmanager,cloudwatch,transfer
+      - DEBUG=1
+      - DATA_DIR=/tmp/localstack/data
+      - DOCKER_HOST=unix:///var/run/docker.sock
+      - AWS_DEFAULT_REGION=us-east-1
+      - LAMBDA_EXECUTOR=docker
+      - LAMBDA_REMOTE_DOCKER=false
+      - LAMBDA_DOCKER_FLAGS=-p 127.0.0.1:9000:9000
+      - PERSISTENCE=1
+      - PERSISTENCE_PATH=/tmp/localstack/data
+      - HOSTNAME_EXTERNAL=localhost
+      - HOSTNAME=localhost
+      - USE_SSL=false
+      - SKIP_SSL_CERT_DOWNLOAD=1
+      - LAMBDA_PREBUILD_IMAGES=python:3.10
+    volumes:
+      - "${TMPDIR:-/tmp}/localstack:/tmp/localstack"
+      - "/var/run/docker.sock:/var/run/docker.sock"
+      - "./localstack-data:/tmp/localstack/data"
+    networks:
+      - aws-lambda-ftp-network
+
+  # Optional: Add a simple SFTP client for testing
+  sftp-client:
+    image: atmoz/sftp:latest
+    container_name: aws-lambda-ftp-sftp-client
+    command: testuser:password123:::upload
+    volumes:
+      - "./test-files:/home/testuser/upload"
+    networks:
+      - aws-lambda-ftp-network
+    depends_on:
+      - localstack
+    profiles:
+      - sftp-client
+
+networks:
+  aws-lambda-ftp-network:
+    driver: bridge 

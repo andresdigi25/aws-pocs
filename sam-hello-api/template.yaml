@@ -1,0 +1,47 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: SAM template with proxy and non-proxy integration examples using OpenAPI
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 10
+    MemorySize: 128
+
+Resources:
+
+  MyApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: dev
+      DefinitionBody:
+        Fn::Transform:
+          Name: AWS::Include
+          Parameters:
+            Location: openapi.yaml
+
+  HelloProxyFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: app.lambda_handler
+      CodeUri: hello_proxy/
+      Events:
+        ProxyApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref MyApi
+            Path: /proxy
+            Method: post
+
+  HelloNonProxyFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: app.lambda_handler
+      CodeUri: hello_non_proxy/
+      Events:
+        NonProxyApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref MyApi
+            Path: /nonproxy
+            Method: post

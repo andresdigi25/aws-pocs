@@ -1,0 +1,772 @@
+---
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: AWS Lambda FTP Service - Comprehensive file transfer and processing solution with Transfer Family, API Gateway, Lambda, CloudWatch, DynamoDB, and S3 integration.
+
+Parameters:
+  CreateServer:
+    AllowedValues:
+      - 'true'
+      - 'false'
+    Type: String
+    Description: Whether this stack creates an AWS Transfer endpoint or not.
+    Default: 'true'
+  
+  SecretsManagerRegion:
+    Type: String
+    Description: (Optional) The region the secrets are stored in. If not provided, the stack region will be used.
+    Default: ''
+  
+  TransferEndpointType:
+    AllowedValues:
+      - 'PUBLIC'
+      - 'VPC'
+    Type: String
+    Default: 'PUBLIC'
+    Description: Select PUBLIC for public facing endpoint or VPC for private endpoint.
+  
+  TransferSubnetIDs:
+    Type: String
+    Default: ''
+    Description: Required if launching a VPC endpoint. Comma-separated list of subnets.
+  
+  TransferVPCID:
+    Type: String
+    Default: ''
+    Description: Required if launching a VPC endpoint. The VPC ID.
+  
+  S3BucketName:
+    Type: String
+    Description: Name for the S3 bucket to store uploaded files.
+    Default: 'aws-lambda-ftp-files'
+  
+  DynamoDBTableName:
+    Type: String
+    Description: Name for the DynamoDB table to store file metadata.
+    Default: 'aws-lambda-ftp-files'
+  
+  PresignedUrlExpiration:
+    Type: Number
+    Description: Expiration time in seconds for presigned URLs.
+    Default: 3600
+    MinValue: 300
+    MaxValue: 86400
+
+Conditions:
+  CreateServer:
+    Fn::Equals:
+      - Ref: CreateServer
+      - 'true'
+  
+  NotCreateServer:
+    Fn::Not:
+      - Condition: CreateServer
+  
+  SecretsManagerRegionProvided:
+    Fn::Not:
+      - Fn::Equals:
+          - Ref: SecretsManagerRegion
+          - ''
+  
+  TransferVPCEndpoint:
+    Fn::Equals:
+      - Ref: TransferEndpointType
+      - 'VPC'
+
+Outputs:
+  ServerId:
+    Value:
+      Fn::GetAtt: TransferServer.ServerId
+    Condition: CreateServer
+    Description: AWS Transfer Server ID
+  
+  StackArn:
+    Value:
+      Ref: AWS::StackId
+    Description: CloudFormation Stack ARN
+  
+  TransferIdentityProviderUrl:
+    Description: URL to pass to AWS Transfer CreateServer call as part of optional IdentityProviderDetails
+    Value:
+      Fn::Join:
+      - ''
+      - - https://
+        - Ref: CustomIdentityProviderApi
+        - .execute-api.
+        - Ref: AWS::Region
+        - .amazonaws.com/
+        - Ref: ApiStage
+    Condition: NotCreateServer
+  
+  TransferIdentityProviderInvocationRole:
+    Description: IAM Role to pass to AWS Transfer CreateServer call as part of optional IdentityProviderDetails
+    Value:
+      Fn::GetAtt: TransferIdentityProviderRole.Arn
+    Condition: NotCreateServer
+  
+  S3BucketName:
+    Value:
+      Ref: FileStorageBucket
+    Description: S3 bucket name for file storage
+  
+  DynamoDBTableName:
+    Value:
+      Ref: FileMetadataTable
+    Description: DynamoDB table name for file metadata
+  
+  FileRetrievalApiUrl:
+    Value:
+      Fn::Join:
+      - ''
+      - - https://
+        - Ref: FileRetrievalApi
+        - .execute-api.
+        - Ref: AWS::Region
+        - .amazonaws.com/
+        - Ref: FileRetrievalApiStage
+        - /files/
+    Description: Base URL for file retrieval API
+  
+  ApiKeyId:
+    Value:
+      Ref: FileRetrievalApiKey
+    Description: API Key ID for file retrieval API
+
+Resources:
+  # S3 Bucket for file storage
+  FileStorageBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Ref S3BucketName
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: DeleteOldFiles
+            Status: Enabled
+            ExpirationInDays: 365
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      NotificationConfiguration:
+        LambdaConfigurations:
+          - Event: s3:ObjectCreated:*
+            Function: !GetAtt FileProcessingLambda.Arn
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: suffix
+                    Value: .csv
+
+  # DynamoDB table for file metadata
+  FileMetadataTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Ref DynamoDBTableName
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: uuid
+          AttributeType: S
+      KeySchema:
+        - AttributeName: uuid
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+
+  # AWS Transfer Server
+  TransferServer:
+    Type: AWS::Transfer::Server
+    Condition: CreateServer
+    Properties:
+      EndpointType:
+        Ref: TransferEndpointType
+      EndpointDetails:
+        Fn::If:
+          - TransferVPCEndpoint
+          - SubnetIds:
+              Fn::Split: [',', Ref: TransferSubnetIDs]
+            VpcId:
+              Ref: TransferVPCID
+          - Ref: AWS::NoValue
+      IdentityProviderDetails:
+        InvocationRole:
+          Fn::GetAtt: TransferIdentityProviderRole.Arn
+        Url:
+          Fn::Join:
+            - ''
+            - - https://
+              - Ref: CustomIdentityProviderApi
+              - .execute-api.
+              - Ref: AWS::Region
+              - .amazonaws.com/
+              - Ref: ApiStage
+      IdentityProviderType: API_GATEWAY
+      LoggingRole:
+        Fn::GetAtt: TransferCWLoggingRole.Arn
+      WorkflowDetails:
+        OnUpload:
+          - WorkflowId: !Ref FileUploadWorkflow
+
+  # Transfer Family Workflow for file uploads
+  FileUploadWorkflow:
+    Type: AWS::Transfer::Workflow
+    Properties:
+      Steps:
+        - Type: COPY
+          CopyStepDetails:
+            Name: CopyToS3
+            DestinationFileLocation:
+              S3FileLocation:
+                Bucket: !Ref FileStorageBucket
+                Key: !Sub 'uploads/${Transfer:UserName}/${Transfer:FileName}'
+            OverwriteExisting: OVERWRITE
+
+  # Transfer CloudWatch Logging Role
+  TransferCWLoggingRole:
+    Description: IAM role used by Transfer to log API requests to CloudWatch
+    Type: AWS::IAM::Role
+    Condition: CreateServer
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - transfer.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      ManagedPolicyArns:
+        - Fn::Sub: arn:${AWS::Partition}:iam::aws:policy/service-role/AWSTransferLoggingAccess
+
+  # Custom Identity Provider API Gateway
+  CustomIdentityProviderApi:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: Transfer Family Identity Provider API
+      Description: API used for Transfer Family to access user information in Secrets Manager
+      FailOnWarnings: true
+      EndpointConfiguration:
+        Types:
+        - REGIONAL
+
+  # Lambda Execution Role for Identity Provider
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service:
+            - lambda.amazonaws.com
+          Action:
+          - sts:AssumeRole
+      ManagedPolicyArns:
+      - Fn::Sub: arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+      - PolicyName: LambdaSecretsPolicy
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action:
+            - secretsmanager:GetSecretValue
+            Resource:
+              Fn::Sub:
+                - arn:${AWS::Partition}:secretsmanager:${SecretsRegion}:${AWS::AccountId}:secret:aws/transfer/*
+                - SecretsRegion:
+                    Fn::If:
+                      - SecretsManagerRegionProvided
+                      - Ref: SecretsManagerRegion
+                      - Ref: AWS::Region
+
+  # API Gateway CloudWatch Logs Role
+  ApiCloudWatchLogsRole:
+    Description: IAM role used by API Gateway to log API requests to CloudWatch
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service:
+            - apigateway.amazonaws.com
+          Action:
+          - sts:AssumeRole
+      Policies:
+      - PolicyName: ApiGatewayLogsPolicy
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action:
+            - logs:CreateLogGroup
+            - logs:CreateLogStream
+            - logs:DescribeLogGroups
+            - logs:DescribeLogStreams
+            - logs:DescribeQueries
+            - logs:FilterLogEvents
+            - logs:GetLogEvents
+            - logs:GetLogGroupFields
+            - logs:GetLogRecord
+            - logs:GetQueryResults
+            - logs:PutLogEvents
+            - logs:StartQuery
+            - logs:StopQuery
+            Resource: "*"
+
+  # API Gateway Account for logging
+  ApiLoggingAccount:
+    Type: AWS::ApiGateway::Account
+    DependsOn:
+    - CustomIdentityProviderApi
+    Properties:
+      CloudWatchRoleArn:
+        Fn::GetAtt: ApiCloudWatchLogsRole.Arn
+
+  # API Gateway Stage
+  ApiStage:
+    Type: AWS::ApiGateway::Stage
+    Properties:
+      DeploymentId:
+        Ref: ApiDeployment
+      MethodSettings:
+      - DataTraceEnabled: false
+        HttpMethod: "*"
+        LoggingLevel: INFO
+        ResourcePath: "/*"
+      RestApiId:
+        Ref: CustomIdentityProviderApi
+      StageName: prod
+
+  # API Gateway Deployment
+  ApiDeployment:
+    DependsOn:
+    - GetUserConfigRequest
+    Type: AWS::ApiGateway::Deployment
+    Properties:
+      RestApiId:
+        Ref: CustomIdentityProviderApi
+
+  # Transfer Identity Provider Role
+  TransferIdentityProviderRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service: transfer.amazonaws.com
+          Action:
+          - sts:AssumeRole
+      Policies:
+      - PolicyName: TransferCanInvokeThisApi
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action:
+            - execute-api:Invoke
+            Resource:
+              Fn::Sub: arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${CustomIdentityProviderApi}/prod/GET/*
+
+  # Identity Provider Lambda Function
+  GetUserConfigLambda:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Description: Lambda function to lookup and return user data from AWS Secrets Manager.
+      Handler: identity_provider.lambda_handler
+      Role:
+        Fn::GetAtt: LambdaExecutionRole.Arn
+      Runtime: python3.10
+      Environment:
+        Variables:
+          SecretsManagerRegion:
+            Fn::If:
+              - SecretsManagerRegionProvided
+              - Ref: SecretsManagerRegion
+              - Ref: AWS::Region
+
+  # Lambda Permission for Identity Provider
+  GetUserConfigLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:invokeFunction
+      FunctionName:
+        Fn::GetAtt: GetUserConfigLambda.Arn
+      Principal: apigateway.amazonaws.com
+      SourceArn:
+        Fn::Sub: arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${CustomIdentityProviderApi}/*
+
+  # API Gateway Resources for Identity Provider
+  ServersResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId:
+        Ref: CustomIdentityProviderApi
+      ParentId:
+        Fn::GetAtt:
+        - CustomIdentityProviderApi
+        - RootResourceId
+      PathPart: servers
+
+  ServerIdResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId:
+        Ref: CustomIdentityProviderApi
+      ParentId:
+        Ref: ServersResource
+      PathPart: "{serverId}"
+
+  UsersResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId:
+        Ref: CustomIdentityProviderApi
+      ParentId:
+        Ref: ServerIdResource
+      PathPart: users
+
+  UserNameResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId:
+        Ref: CustomIdentityProviderApi
+      ParentId:
+        Ref: UsersResource
+      PathPart: "{username}"
+
+  GetUserConfigResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId:
+        Ref: CustomIdentityProviderApi
+      ParentId:
+        Ref: UserNameResource
+      PathPart: config
+
+  GetUserConfigRequest:
+    Type: AWS::ApiGateway::Method
+    DependsOn: GetUserConfigResponseModel
+    Properties:
+      AuthorizationType: AWS_IAM
+      HttpMethod: GET
+      Integration:
+        Type: AWS
+        IntegrationHttpMethod: POST
+        Uri:
+          Fn::Join:
+            - ""
+            - - "arn:"
+              - Ref: AWS::Partition
+              - ":apigateway:"
+              - Ref: AWS::Region
+              - ":lambda:path/2015-03-31/functions/"
+              - Fn::GetAtt:
+                - GetUserConfigLambda
+                - Arn
+              - "/invocations"
+        IntegrationResponses:
+        - StatusCode: 200
+        RequestTemplates:
+          application/json: |
+            {
+              "username": "$util.urlDecode($input.params('username'))",
+              "password": "$util.escapeJavaScript($input.params('Password')).replaceAll("\\'","'")",
+              "protocol": "$input.params('protocol')",
+              "serverId": "$input.params('serverId')",
+              "sourceIp": "$input.params('sourceIp')"
+            }
+      RequestParameters:
+        method.request.header.Password: false
+      ResourceId:
+        Ref: GetUserConfigResource
+      RestApiId:
+        Ref: CustomIdentityProviderApi
+      MethodResponses:
+      - StatusCode: 200
+        ResponseModels:
+          application/json: UserConfigResponseModel
+
+  GetUserConfigResponseModel:
+    Type: AWS::ApiGateway::Model
+    Properties:
+      RestApiId:
+        Ref: CustomIdentityProviderApi
+      ContentType: application/json
+      Description: API response for GetUserConfig
+      Name: UserConfigResponseModel
+      Schema:
+        "$schema": http://json-schema.org/draft-04/schema#
+        title: UserUserConfig
+        type: object
+        properties:
+          HomeDirectory:
+            type: string
+          Role:
+            type: string
+          Policy:
+            type: string
+          PublicKeys:
+            type: array
+            items:
+              type: string
+
+  # File Processing Lambda Function
+  FileProcessingLambda:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Description: Lambda function to process uploaded CSV files and store metadata in DynamoDB.
+      Handler: file_processor.lambda_handler
+      Role:
+        Fn::GetAtt: FileProcessingLambdaRole.Arn
+      Runtime: python3.10
+      Timeout: 300
+      Environment:
+        Variables:
+          DYNAMODB_TABLE: !Ref FileMetadataTable
+          S3_BUCKET: !Ref FileStorageBucket
+      Events:
+        S3Event:
+          Type: S3
+          Properties:
+            Bucket: !Ref FileStorageBucket
+            Events: s3:ObjectCreated:*
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: suffix
+                    Value: .csv
+
+  # File Processing Lambda Role
+  FileProcessingLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service:
+            - lambda.amazonaws.com
+          Action:
+          - sts:AssumeRole
+      ManagedPolicyArns:
+      - Fn::Sub: arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+      - PolicyName: FileProcessingPolicy
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action:
+            - s3:GetObject
+            - s3:GetObjectVersion
+            Resource: !Sub '${FileStorageBucket}/*'
+          - Effect: Allow
+            Action:
+            - dynamodb:PutItem
+            - dynamodb:GetItem
+            - dynamodb:UpdateItem
+            Resource: !GetAtt FileMetadataTable.Arn
+          - Effect: Allow
+            Action:
+            - cloudwatch:PutMetricData
+            Resource: "*"
+          - Effect: Allow
+            Action:
+            - logs:CreateLogGroup
+            - logs:CreateLogStream
+            - logs:PutLogEvents
+            Resource: "*"
+
+  # File Retrieval API Gateway
+  FileRetrievalApi:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: File Retrieval API
+      Description: API for retrieving files with presigned URLs
+      FailOnWarnings: true
+      EndpointConfiguration:
+        Types:
+        - REGIONAL
+
+  # File Retrieval API Stage
+  FileRetrievalApiStage:
+    Type: AWS::ApiGateway::Stage
+    Properties:
+      DeploymentId:
+        Ref: FileRetrievalApiDeployment
+      RestApiId:
+        Ref: FileRetrievalApi
+      StageName: prod
+      MethodSettings:
+      - DataTraceEnabled: false
+        HttpMethod: "*"
+        LoggingLevel: INFO
+        ResourcePath: "/*"
+
+  # File Retrieval API Deployment
+  FileRetrievalApiDeployment:
+    DependsOn:
+    - GetFileRequest
+    Type: AWS::ApiGateway::Deployment
+    Properties:
+      RestApiId:
+        Ref: FileRetrievalApi
+
+  # API Key for File Retrieval
+  FileRetrievalApiKey:
+    Type: AWS::ApiGateway::ApiKey
+    Properties:
+      Name: FileRetrievalApiKey
+      Description: API Key for file retrieval API
+      Enabled: true
+
+  # Usage Plan for File Retrieval
+  FileRetrievalUsagePlan:
+    Type: AWS::ApiGateway::UsagePlan
+    Properties:
+      UsagePlanName: FileRetrievalUsagePlan
+      Description: Usage plan for file retrieval API
+      ApiStages:
+        - ApiId: !Ref FileRetrievalApi
+          Stage: !Ref FileRetrievalApiStage
+      Throttle:
+        RateLimit: 100
+        BurstLimit: 200
+      Quota:
+        Limit: 10000
+        Period: DAY
+
+  # Usage Plan Key
+  FileRetrievalUsagePlanKey:
+    Type: AWS::ApiGateway::UsagePlanKey
+    Properties:
+      KeyId: !Ref FileRetrievalApiKey
+      KeyType: API_KEY
+      UsagePlanId: !Ref FileRetrievalUsagePlan
+
+  # File Retrieval Lambda Function
+  FileRetrievalLambda:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Description: Lambda function to retrieve files and generate presigned URLs.
+      Handler: file_retrieval.lambda_handler
+      Role:
+        Fn::GetAtt: FileRetrievalLambdaRole.Arn
+      Runtime: python3.10
+      Environment:
+        Variables:
+          DYNAMODB_TABLE: !Ref FileMetadataTable
+          S3_BUCKET: !Ref FileStorageBucket
+          PRESIGNED_URL_EXPIRATION: !Ref PresignedUrlExpiration
+
+  # File Retrieval Lambda Role
+  FileRetrievalLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service:
+            - lambda.amazonaws.com
+          Action:
+          - sts:AssumeRole
+      ManagedPolicyArns:
+      - Fn::Sub: arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+      - PolicyName: FileRetrievalPolicy
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action:
+            - dynamodb:GetItem
+            Resource: !GetAtt FileMetadataTable.Arn
+          - Effect: Allow
+            Action:
+            - s3:GetObject
+            Resource: !Sub '${FileStorageBucket}/*'
+
+  # Lambda Permission for File Retrieval
+  FileRetrievalLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:invokeFunction
+      FunctionName:
+        Fn::GetAtt: FileRetrievalLambda.Arn
+      Principal: apigateway.amazonaws.com
+      SourceArn:
+        Fn::Sub: arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${FileRetrievalApi}/*
+
+  # API Gateway Resources for File Retrieval
+  FilesResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId:
+        Ref: FileRetrievalApi
+      ParentId:
+        Fn::GetAtt:
+        - FileRetrievalApi
+        - RootResourceId
+      PathPart: files
+
+  FileUuidResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId:
+        Ref: FileRetrievalApi
+      ParentId:
+        Ref: FilesResource
+      PathPart: "{uuid}"
+
+  GetFileRequest:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      HttpMethod: GET
+      Integration:
+        Type: AWS
+        IntegrationHttpMethod: POST
+        Uri:
+          Fn::Join:
+            - ""
+            - - "arn:"
+              - Ref: AWS::Partition
+              - ":apigateway:"
+              - Ref: AWS::Region
+              - ":lambda:path/2015-03-31/functions/"
+              - Fn::GetAtt:
+                - FileRetrievalLambda
+                - Arn
+              - "/invocations"
+        IntegrationResponses:
+        - StatusCode: 200
+        RequestTemplates:
+          application/json: |
+            {
+              "uuid": "$input.params('uuid')"
+            }
+      ResourceId:
+        Ref: FileUuidResource
+      RestApiId:
+        Ref: FileRetrievalApi
+      MethodResponses:
+      - StatusCode: 200
+      - StatusCode: 404
+      - StatusCode: 400 

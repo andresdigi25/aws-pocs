@@ -1,0 +1,19 @@
+# LocalStack temporary files
+lambda/awslambda-us-east-1-tasks/
+response.json
+
+# Zip files
+*.zip
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Logs
+*.log

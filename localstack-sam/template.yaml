@@ -1,0 +1,57 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: LocalStack AWS app with API Gateway, Lambda, CloudWatch, and SQS
+
+Globals:
+  Function:
+    Timeout: 10
+    Runtime: python3.11
+    Handler: lambda_function.lambda_handler
+    CodeUri: lambda/
+    Environment:
+      Variables:
+        LOCALSTACK_ENDPOINT: http://localhost:4566
+
+Resources:
+  MappingFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: MappingFunction
+      Policies:
+        - CloudWatchPutMetricPolicy: {}
+        - AWSLambdaBasicExecutionRole
+        - SQSPollerPolicy:
+            QueueName: mapping-queue
+      Events:
+        ApiHealth:
+          Type: Api
+          Properties:
+            Path: /health
+            Method: get
+        ApiMapping:
+          Type: Api
+          Properties:
+            Path: /mapping
+            Method: post
+        ApiCloudWatch:
+          Type: Api
+          Properties:
+            Path: /cloudwatch
+            Method: get
+        SQSTrigger:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt MappingQueue.Arn
+
+  MappingQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: mapping-queue
+
+Outputs:
+  ApiUrl:
+    Description: "API Gateway endpoint URL"
+    Value: !Sub "http://localhost:4566/restapis/${ServerlessRestApi}/local/_user_request_"
+  QueueUrl:
+    Description: "SQS Queue URL"
+    Value: !Ref MappingQueue 
