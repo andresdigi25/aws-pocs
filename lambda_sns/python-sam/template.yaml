@@ -1,0 +1,84 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Lambda SNS API - Python SAM implementation
+
+Parameters:
+  Stage:
+    Type: String
+    Default: dev
+    Description: Deployment stage
+
+Globals:
+  Function:
+    Timeout: 30
+    MemorySize: 256
+    Runtime: python3.11
+    Environment:
+      Variables:
+        STAGE: !Ref Stage
+
+Resources:
+  # SNS Topic
+  MessageTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "lambda-api-messages-${Stage}"
+      DisplayName: !Sub "Lambda API Messages Topic - ${Stage}"
+
+  # Lambda Function
+  MessageProcessorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "message-processor-${Stage}"
+      CodeUri: src/lambda/
+      Handler: handler.lambda_handler
+      Description: Processes API requests and publishes to SNS
+      Environment:
+        Variables:
+          SNS_TOPIC_ARN: !Ref MessageTopic
+      Policies:
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt MessageTopic.TopicName
+      Events:
+        ApiEvent:
+          Type: Api
+          Properties:
+            Path: /message
+            Method: post
+            RestApiId: !Ref MessageApi
+        OptionsEvent:
+          Type: Api
+          Properties:
+            Path: /message
+            Method: options
+            RestApiId: !Ref MessageApi
+
+  # API Gateway
+  MessageApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: !Sub "lambda-sns-message-api-${Stage}"
+      StageName: !Ref Stage
+      Cors:
+        AllowMethods: "'GET,POST,OPTIONS'"
+        AllowHeaders: "'content-type,x-amz-date,authorization,x-api-key,x-amz-security-token'"
+        AllowOrigin: "'*'"
+
+Outputs:
+  ApiGatewayUrl:
+    Description: API Gateway endpoint URL
+    Value: !Sub "https://${MessageApi}.execute-api.${AWS::Region}.amazonaws.com/${Stage}/message"
+    Export:
+      Name: !Sub "${AWS::StackName}-ApiUrl"
+
+  SNSTopicArn:
+    Description: SNS Topic ARN
+    Value: !Ref MessageTopic
+    Export:
+      Name: !Sub "${AWS::StackName}-SNSTopicArn"
+
+  LambdaFunctionArn:
+    Description: Lambda Function ARN
+    Value: !GetAtt MessageProcessorFunction.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-LambdaArn"
